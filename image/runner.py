@@ -1241,15 +1241,44 @@ def _replace_namelist_entry(text, key, val):
     return new, n > 0
 
 
+# namelist.input keys a job override may ADD when the static set's template
+# has no line for them, and the section each one goes in. Everything else
+# must already be in the template, so a typo'd knob still fails the run. Only
+# options whose absence means WRF's default belong here, so the template
+# without the line and the template with the default are the same run.
+# Whatever checks overrides before a run is queued keeps the same list.
+ADDABLE_NAMELIST_KEYS = {
+    "topo_wind": "physics",  # 0 = off (Jimenez & Dudhia drag; zephyr >= v0.4.0)
+    "sst_skin": "physics",   # 0 = off (Zeng & Beljaars skin SST; zephyr >= v0.2.0)
+    # The revised MM5 surface layer's switches (sf_sfclay_physics = 1, i.e. under
+    # YSU or Shin-Hong; zephyr >= v0.5.0, which refuses them under MYNN):
+    "isftcflx": "physics",         # 0 = off (heat/moisture roughness and drag over water)
+    "iz0tlnd": "physics",          # 0 = off (thermal roughness over land)
+    "shalwater_z0": "physics",     # 0 = off (depth-dependent roughness in shallow water)
+    "shalwater_depth": "physics",  # -1 = none; shalwater_z0 = 1 needs it > 0 (no bathymetry in our inputs)
+}
+
+
+def _add_namelist_entry(text, section, key, val):
+    """Add `key = val` as the first entry of &section. Returns (new_text, added)."""
+    if isinstance(val, (list, tuple)):
+        val = ", ".join(str(v) for v in val)
+    new, n = re.subn(rf"^([ \t]*&{re.escape(section)}[ \t]*)$",
+                     lambda m: f"{m.group(1)}\n {key} = {val}",
+                     text, count=1, flags=re.M | re.I)
+    return new, n > 0
+
+
 def apply_config_overrides(workdir, cfg_overrides):
     """Stamp job-level config overrides into the staged run files.
 
     cfg_overrides = {"namelist": {key: value}, "wps": {key: value},
                      "wind_io": "..."} — values are written verbatim (supply
     one column per domain, exactly as in the template). Overrides may only
-    change entries that already exist in the template, and never geometry
-    (GEOMETRY_KEYS): both misuses fail the run loudly rather than let a
-    typo'd knob or a grid/static mismatch produce a silently wrong forecast.
+    change entries that already exist in the template (or add one of
+    ADDABLE_NAMELIST_KEYS), and never geometry (GEOMETRY_KEYS): both misuses
+    fail the run loudly rather than let a typo'd knob or a grid/static
+    mismatch produce a silently wrong forecast.
     """
     for section, fname in (("namelist", "namelist.input"), ("wps", "namelist.wps")):
         entries = (cfg_overrides or {}).get(section) or {}
@@ -1263,14 +1292,95 @@ def apply_config_overrides(workdir, cfg_overrides):
                     f"override '{key}' changes domain geometry; ship a static-set "
                     "variant (new geo_em + templates) instead of a job override")
             text, matched = _replace_namelist_entry(text, key, val)
-            if not matched:
+            added = False
+            if not matched and section == "namelist" and key.lower() in ADDABLE_NAMELIST_KEYS:
+                sec = ADDABLE_NAMELIST_KEYS[key.lower()]
+                text, added = _add_namelist_entry(text, sec, key, val)
+                if not added:
+                    raise RuntimeError(f"override '{key}' belongs in &{sec}, which {fname} lacks")
+            if not matched and not added:
                 raise RuntimeError(f"override '{key}' not present in {fname} — "
-                                   "overrides can only change existing entries")
-            log(f"override {fname}: {key} = {val}")
+                                   "overrides can only change existing entries"
+                                   + (f" or add {', '.join(sorted(ADDABLE_NAMELIST_KEYS))}"
+                                      if section == "namelist" else ""))
+            log(f"override {fname}: {key} = {val}" + (" (added)" if added else ""))
         path.write_text(text)
     if (cfg_overrides or {}).get("wind_io"):
         (workdir / "wind_io.txt").write_text(cfg_overrides["wind_io"])
         log("override wind_io.txt")
+
+
+# Time series at points (WRF's tslist; zephyr >= v0.5.0 writes the same files):
+# for every point and every domain it falls in, <id>.d<NN>.TS (one line per
+# model step: 2 m temperature and humidity, 10 m wind, pressure, fluxes) and
+# seven profile files (UU VV WW PH TH QV PR, the lowest `levels` model levels),
+# left in the run directory. The point of it is a profile at a station every
+# step without keeping 3D history.
+TSLIST_HEADER = ("#-----------------------------------------------#\n"
+                 "# 24 characters for name | pfx |  LAT  |  LON   |\n"
+                 "#-----------------------------------------------#\n")
+
+
+def write_tslist(workdir, spec):
+    """Stage a tslist from a config's "tslist" entry and size the namelist
+    for it. spec = {"points": [{"id": "CYXX", "name": "Abbotsford",
+    "lat": 49.025, "lon": -122.36}, ...], "levels": 30} or just the list of
+    points. `id` (1-5 letters, digits or _) names the files; `levels` is
+    max_ts_level (default: the template's, else WRF's 15). No spec: any
+    tslist a reused run directory still holds is removed, so a run never
+    writes series nobody asked for. A malformed spec fails the run: WRF
+    reads the file with a fixed format and a shifted column is a silently
+    wrong location."""
+    path = workdir / "tslist"
+    if not spec:
+        if path.exists():
+            path.unlink()
+        return 0
+    points = spec.get("points") if isinstance(spec, dict) else spec
+    levels = spec.get("levels") if isinstance(spec, dict) else None
+    if not isinstance(points, list) or not points:
+        raise RuntimeError("tslist: needs a non-empty list of points")
+    lines, seen = [], set()
+    for p in points:
+        if not isinstance(p, dict):
+            raise RuntimeError(f"tslist: point {p!r} is not an object with id, lat, lon")
+        pid, name = str(p.get("id", "")), str(p.get("name") or p.get("id", ""))
+        if not re.fullmatch(r"[A-Za-z0-9_]{1,5}", pid):
+            raise RuntimeError(f"tslist: id {pid!r} must be 1-5 letters, digits or _ (it names the files)")
+        if pid.lower() in seen:
+            raise RuntimeError(f"tslist: id {pid!r} appears twice (two points would write the same files)")
+        seen.add(pid.lower())
+        if len(name) > 25 or not name.isprintable():
+            raise RuntimeError(f"tslist: name {name!r} must be at most 25 printable characters")
+        try:
+            lat, lon = float(p["lat"]), float(p["lon"])
+        except (KeyError, TypeError, ValueError):
+            raise RuntimeError(f"tslist: point {pid} needs numeric lat and lon") from None
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise RuntimeError(f"tslist: point {pid} at {lat}, {lon} is not a latitude and longitude")
+        # WRF: READ(...,'(A25,1X,A5,1X,F7.3,1X,F8.3)')
+        lines.append(f"{name:<25} {pid:<5} {lat:7.3f} {lon:8.3f}")
+    ni = workdir / "namelist.input"
+    text = ni.read_text()
+    entries = {"max_ts_locs": len(lines)}
+    if levels is not None:
+        e_vert = _namelist_ints(text, "e_vert")
+        if not isinstance(levels, int) or isinstance(levels, bool) or levels < 1 \
+                or (e_vert and levels > min(e_vert) - 1):
+            raise RuntimeError(f"tslist: levels = {levels!r} must be a whole number from 1 to "
+                               f"{min(e_vert) - 1 if e_vert else 'e_vert - 1'}")
+        entries["max_ts_level"] = levels
+    for key, val in entries.items():
+        text, matched = _replace_namelist_entry(text, key, val)
+        if not matched:
+            text, added = _add_namelist_entry(text, "domains", key, val)
+            if not added:
+                raise RuntimeError(f"tslist: namelist.input has no &domains to put {key} in")
+    ni.write_text(text)
+    path.write_text(TSLIST_HEADER + "\n".join(lines) + "\n")
+    log(f"tslist: {len(lines)} point(s)" + (f", {levels} levels" if levels is not None else "")
+        + ": " + ", ".join(l[26:31].strip() for l in lines))
+    return len(lines)
 
 
 def _active_at(windows, idx, t):
@@ -1490,6 +1600,8 @@ def main():
     if windows:
         apply_nest_windows(workdir, windows, eff_ndom, ndom, start, end)
     apply_config_overrides(workdir, overrides)
+    # time series at points: the job's, else the region's (region.json "tslist")
+    write_tslist(workdir, (overrides or {}).get("tslist", cfg.get("tslist")))
     # Forcing lands in the shared cache when one is configured, so a rerun of
     # this cycle (variant A/B, a retry, a second worker on the host) reuses it.
     grib_dir = grib_cache_dir(cfg, cycle_dt, source) or (workdir / "GRIB")

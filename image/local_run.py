@@ -434,6 +434,9 @@ def main():
         log("geog-res keep: bundle geog_data_res + bundle GEOGRID.TBL (custom datasets)")
 
     edit_namelists(workdir, start, end, ndom, interval)
+    # time series at points: the bundle's region.json "tslist" (runner.write_tslist);
+    # the files stay in the run directory with the wrfout
+    runner.write_tslist(workdir, cfg.get("tslist"))
     if source == "rrfs":
         force_sfcp_to_sfcp(workdir)
 
