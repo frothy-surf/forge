@@ -463,18 +463,19 @@ def main():
     # honors BLIP_GRIB_CACHE like the hosted runner, so repeated local runs of
     # one cycle (or several bundles on one host) reuse the download
     grib_dir = grib_cache_dir(cfg, cycle_dt, source) or (workdir / "GRIB")
-    if source == "hrrr":
-        # coverage check inside needs geo_em.d01 — geogrid ran above
-        download_hrrr(cfg, cycle_dt, hours, grib_dir, workdir)
-    elif source == "rrfs":
-        download_rrfs(cfg, cycle_dt, hours, grib_dir, workdir)
-    elif source == "era5":
-        # per-user CDS token (CDSAPI_KEY / mounted ~/.cdsapirc); requests
-        # ride the Copernicus queue — runner logs progress while it waits
-        runner.download_era5(cfg, cycle_dt, hours, grib_dir)
-    else:
-        download_gfs(cfg, cycle_dt, hours, grib_dir)
-    link_gribs(grib_dir, workdir)
+    with runner.grib_fetch_lock(grib_dir):
+        if source == "hrrr":
+            # coverage check inside needs geo_em.d01 — geogrid ran above
+            download_hrrr(cfg, cycle_dt, hours, grib_dir, workdir)
+        elif source == "rrfs":
+            download_rrfs(cfg, cycle_dt, hours, grib_dir, workdir)
+        elif source == "era5":
+            # per-user CDS token (CDSAPI_KEY / mounted ~/.cdsapirc); requests
+            # ride the Copernicus queue — runner logs progress while it waits
+            runner.download_era5(cfg, cycle_dt, hours, grib_dir)
+        else:
+            download_gfs(cfg, cycle_dt, hours, grib_dir)
+        link_gribs(grib_dir, workdir)
 
     ranks, threads, cpus = parallel_layout(cfg)
     ranks = check_decomposition(workdir, ranks, ndom)

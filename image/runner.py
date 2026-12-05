@@ -18,6 +18,8 @@ if present, else defaults for PNW are used.
 """
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import json
 import math
@@ -525,6 +527,11 @@ def grib_cache_dir(cfg, cycle_dt, source):
         return None
     cache = Path(root) / f"{source}-{_grib_box_hash(cfg)}-{cycle_dt:%Y%m%d%H}"
     try:
+        # in use until this process exits: eviction by another run skips it
+        # (waits here only while an eviction of this very cycle finishes)
+        lock = _grib_lock(Path(root), cache.name, "use")
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        _GRIB_LOCKS.append(lock)
         cache.mkdir(parents=True, exist_ok=True)
         os.utime(cache)  # keep-alive: eviction is by age of last use
     except OSError as e:  # noqa: BLE001 — a broken cache must not fail the run
@@ -534,8 +541,56 @@ def grib_cache_dir(cfg, cycle_dt, source):
     return cache
 
 
+# Several runs may share one cache at once (several jobs on one host). Each
+# cycle has two lock files under <cache>/.locks:
+#   <cycle>.use    shared by every run using the cycle, for the life of the
+#                  run's process; eviction takes it exclusively, without
+#                  waiting, so a cycle in use is never removed, however old.
+#   <cycle>.fetch  exclusive while one run fetches the cycle's files and
+#                  links them into its run directory (grib_fetch_lock). A
+#                  second run of the same cycle waits, then finds the files
+#                  there. ungrib needs no lock of its own: it runs in each
+#                  run's own directory, on cached files that are complete
+#                  (written whole by rename) and not rewritten.
+# Lock files are never removed (a removed one could be held by a process
+# that opened it just before), and they are a few bytes each.
+_GRIB_LOCKS = []
+
+
+def _grib_lock(root, name, kind):
+    d = root / ".locks"
+    d.mkdir(parents=True, exist_ok=True)
+    return open(d / f"{name}.{kind}", "a")
+
+
+@contextlib.contextmanager
+def grib_fetch_lock(grib_dir):
+    """One fetch of a cached cycle at a time. A no-op for a directory that is
+    not in the shared cache (workdir/GRIB) or a cache that cannot be locked."""
+    root = os.environ.get("BLIP_GRIB_CACHE")
+    if not root or Path(grib_dir).parent != Path(root):
+        yield
+        return
+    try:
+        lock = _grib_lock(Path(root), Path(grib_dir).name, "fetch")
+    except OSError as e:
+        log(f"GRIB cache: no fetch lock ({e}); fetching unlocked")
+        yield
+        return
+    with lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            t0 = time.time()
+            log(f"GRIB cache: another run is fetching {Path(grib_dir).name}; waiting for it")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            log(f"GRIB cache: waited {time.time() - t0:.0f}s; using what it fetched")
+        yield
+
+
 def prune_grib_cache(root, keep):
-    """Evict cycles nobody has touched lately (default 7 days)."""
+    """Evict cycles nobody has touched lately (default 7 days) and no run
+    is using now."""
     days = float(os.environ.get("BLIP_GRIB_CACHE_DAYS", "7"))
     cutoff = time.time() - days * 86400
     try:
@@ -544,9 +599,18 @@ def prune_grib_cache(root, keep):
         return
     for d in entries:
         try:
-            if d != keep and d.is_dir() and d.stat().st_mtime < cutoff:
+            if d == keep or d.name.startswith(".") or not d.is_dir() or d.stat().st_mtime >= cutoff:
+                continue
+            with _grib_lock(root, d.name, "use") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    log(f"GRIB cache: {d.name} is unused {days:g}+ days by age but a run is using it; kept")
+                    continue
+                if d.stat().st_mtime >= cutoff:
+                    continue   # taken up again meanwhile
                 shutil.rmtree(d, ignore_errors=True)
-                log(f"GRIB cache: evicted {d.name} (unused {days:g}+ days)")
+            log(f"GRIB cache: evicted {d.name} (unused {days:g}+ days)")
         except OSError:
             pass
 
@@ -1605,15 +1669,16 @@ def main():
     # Forcing lands in the shared cache when one is configured, so a rerun of
     # this cycle (variant A/B, a retry, a second worker on the host) reuses it.
     grib_dir = grib_cache_dir(cfg, cycle_dt, source) or (workdir / "GRIB")
-    if source == "hrrr":
-        download_hrrr(cfg, cycle_dt, hours, grib_dir, workdir)
-    elif source == "rrfs":
-        download_rrfs(cfg, cycle_dt, hours, grib_dir, workdir)
-    elif source == "era5":
-        download_era5(cfg, cycle_dt, hours, grib_dir)
-    else:
-        download_gfs(cfg, cycle_dt, hours, grib_dir)
-    link_gribs(grib_dir, workdir)
+    with grib_fetch_lock(grib_dir):
+        if source == "hrrr":
+            download_hrrr(cfg, cycle_dt, hours, grib_dir, workdir)
+        elif source == "rrfs":
+            download_rrfs(cfg, cycle_dt, hours, grib_dir, workdir)
+        elif source == "era5":
+            download_era5(cfg, cycle_dt, hours, grib_dir)
+        else:
+            download_gfs(cfg, cycle_dt, hours, grib_dir)
+        link_gribs(grib_dir, workdir)
 
     # Hi-res SST init: GeoPolar Blended 5 km as a metgrid
     # constant, replacing the boundary source's coarse-landmask SST over
