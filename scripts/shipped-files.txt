@@ -19,3 +19,5 @@ image/local_telemetry.py
 worker/extract_wind.py
 worker/crash_classify.py
 worker/hrrr_fetch.py
+# the native Mac runner's CLI: ships in its tarball beside the files above
+scripts/frothy.sh

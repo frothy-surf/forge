@@ -9,6 +9,11 @@ uploads: mount a bundle, mount WPS_GEOG, get frothy-style output.
     -v $(pwd)/out:/out \\
     <image> [--hours 24] [--date YYYY-MM-DD --cycle 12]
 
+On a Mac (Apple Silicon), the native runner runs this same script with
+the same options, without Docker:
+
+  frothy run --bundle ./my-model --geog ./WPS_GEOG --out ./out [--hours 24]
+
 Bundle = a forge export (namelist.wps, namelist.input, region.json,
 product.json). geo_em files are built on first run with geogrid against
 the mounted WPS_GEOG and cached in /out/work; boundary data follows the
@@ -50,6 +55,8 @@ from runner import (  # noqa: E402
 )
 
 WORKER_DIR = Path(os.environ.get("WORKER_DIR", str(BASEDIR / "worker")))
+# run by the native Mac runner (frothy run) rather than inside the image
+NATIVE = os.environ.get("FROTHY_NATIVE") == "1"
 
 # ------------------------------------------------------------- status page
 # Terminal heartbeats + a tiny local web GUI. Headless stays the default
@@ -131,14 +138,20 @@ class _StatusHandler(http.server.BaseHTTPRequestHandler):
 
 
 def start_status_server(port):
+    # in a container: every interface, reachable only through `docker run -p`;
+    # natively (FORGE_STATUS_BIND=127.0.0.1): this machine only
+    bind = os.environ.get("FORGE_STATUS_BIND", "0.0.0.0")
     try:
-        srv = http.server.ThreadingHTTPServer(("0.0.0.0", port), _StatusHandler)
+        srv = http.server.ThreadingHTTPServer((bind, port), _StatusHandler)
     except OSError as e:
         log(f"status server not started ({e}) — progress continues in this terminal")
         return
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    log(f"status page on container port {port} — add `-p {port}:{port}` to docker run "
-        f"and open http://localhost:{port}")
+    if NATIVE:
+        log(f"status page on http://localhost:{port}")
+    else:
+        log(f"status page on container port {port} — add `-p {port}:{port}` to docker run "
+            f"and open http://localhost:{port}")
 
 
 def _rsl_tail(path, nbytes=200_000):
@@ -336,7 +349,8 @@ def main():
     ap.add_argument("--stop-after", choices=["geogrid", "ungrib", "metgrid", "real"],
                     help="run the pipeline only through this stage (debugging)")
     ap.add_argument("--no-serve", action="store_true",
-                    help="disable the local status page (default: serves on container port 8760)")
+                    help="disable the local status page (default: serves on port 8760; "
+                         "FORGE_STATUS_PORT moves it)")
     ap.add_argument("--no-telemetry", action="store_true",
                     help="disable anonymous run telemetry (image version, outcome, timings — "
                          "never your config or logs; BLIP_TELEMETRY=0 and DO_NOT_TRACK=1 also work)")
@@ -345,7 +359,8 @@ def main():
     args = ap.parse_args()
 
     # which build is this? (support threads and telemetry both need it)
-    log(f"frothy-forge image {local_telemetry.IMAGE_REV} ({local_telemetry.MODEL_ID})")
+    log(f"frothy-forge {'native runner' if NATIVE else 'image'} "
+        f"{local_telemetry.IMAGE_REV} ({local_telemetry.MODEL_ID})")
 
     bundle = Path(args.bundle)
     out = Path(args.out)
@@ -451,8 +466,10 @@ def main():
     need_geo = [i for i in range(1, ndom + 1) if not (workdir / f"geo_em.d{i:02d}.nc").exists()]
     if need_geo:
         if not Path(args.geog).is_dir():
-            sys.exit(f"geo_em missing and no WPS_GEOG at {args.geog} — mount the UCAR geographical "
-                     "dataset (https://www2.mmm.ucar.edu/wrf/users/download/get_sources_wps_geog.html)")
+            how = ("`frothy geog fetch` downloads it, or pass --geog DIR" if NATIVE
+                   else "mount the UCAR geographical dataset")
+            sys.exit(f"geo_em missing and no WPS_GEOG at {args.geog} — {how} "
+                     "(https://www2.mmm.ucar.edu/wrf/users/download/get_sources_wps_geog.html)")
         log(f"geogrid: building geo_em for d{need_geo[0]:02d}..d{need_geo[-1]:02d} (first run only)")
         stage("geogrid", ["geogrid.exe"], workdir, logdir / "geogrid.out",
               "Successful completion", extra_logs=("geogrid.log*",))

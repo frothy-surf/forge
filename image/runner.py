@@ -1312,10 +1312,10 @@ def _replace_namelist_entry(text, key, val):
 # without the line and the template with the default are the same run.
 # Whatever checks overrides before a run is queued keeps the same list.
 ADDABLE_NAMELIST_KEYS = {
-    "topo_wind": "physics",  # 0 = off (Jimenez & Dudhia drag; zephyr >= v0.4.0)
-    "sst_skin": "physics",   # 0 = off (Zeng & Beljaars skin SST; zephyr >= v0.2.0)
+    "topo_wind": "physics",  # 0 = off (Jimenez & Dudhia drag)
+    "sst_skin": "physics",   # 0 = off (Zeng & Beljaars skin SST)
     # The revised MM5 surface layer's switches (sf_sfclay_physics = 1, i.e. under
-    # YSU or Shin-Hong; zephyr >= v0.5.0, which refuses them under MYNN):
+    # YSU or Shin-Hong):
     "isftcflx": "physics",         # 0 = off (heat/moisture roughness and drag over water)
     "iz0tlnd": "physics",          # 0 = off (thermal roughness over land)
     "shalwater_z0": "physics",     # 0 = off (depth-dependent roughness in shallow water)
@@ -1374,7 +1374,7 @@ def apply_config_overrides(workdir, cfg_overrides):
         log("override wind_io.txt")
 
 
-# Time series at points (WRF's tslist; zephyr >= v0.5.0 writes the same files):
+# Time series at points (WRF's tslist):
 # for every point and every domain it falls in, <id>.d<NN>.TS (one line per
 # model step: 2 m temperature and humidity, 10 m wind, pressure, fluxes) and
 # seven profile files (UU VV WW PH TH QV PR, the lowest `levels` model levels),

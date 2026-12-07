@@ -1,0 +1,23 @@
+# Files mirrored into the public reference repo github.com/frothy-surf/forge
+# besides the shipped set (scripts/shipped-files.txt): its CI tooling, the
+# sample and smoke bundles, and the native runner's installer. Same paths
+# there. scripts/sync-public-forge.sh copies them; the engine rule in
+# scripts/check-shipped-hygiene.sh polices them with the shipped set.
+scripts/shipped-files.txt
+scripts/public-files.txt
+scripts/check-shipped-hygiene.sh
+scripts/verify-forge-image.sh
+scripts/oci-to-r2.mjs
+scripts/smoke-forge-image.sh
+scripts/install-native.sh
+examples/smoke/README.md
+examples/smoke/tiny-lcc/namelist.wps
+examples/smoke/tiny-lcc/namelist.input
+examples/smoke/tiny-lcc/region.json
+examples/smoke/tiny-lcc/product.json
+examples/smoke/tiny-lcc/stations.json
+examples/bundle/README.md
+examples/bundle/namelist.wps
+examples/bundle/namelist.input
+examples/bundle/region.json
+examples/bundle/product.json
