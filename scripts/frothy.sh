@@ -7,6 +7,7 @@
 #
 #   frothy run --bundle ./my-model --geog ./WPS_GEOG --out ./out [--hours 24]
 #   frothy geog fetch [DIR] [--low-res]
+#   frothy zephyr install --token TOKEN   (paid tiers: the zephyr engine)
 #   frothy version
 #
 # The runtime root (bin/, lib/, tables/, wrf_run/, worker/, python/,
@@ -31,6 +32,8 @@ commands:
                ungrib, metgrid, real, wrf, then the wind products
   geog fetch   download UCAR's standard WPS_GEOG (the static data geogrid
                needs; once per machine)
+  zephyr       install | status | uninstall the zephyr engine (paid tiers;
+               licensed separately, see below)
   version      what this runner is built from, and which engines it can use
 
 frothy run --bundle DIR --out DIR [--geog DIR] [options]
@@ -67,9 +70,25 @@ frothy geog fetch [DIR] [--low-res] [--stream]
                     beside the ~29 GB of data, but a dropped connection
                     starts over (default: download, resumable, then extract)
 
+frothy zephyr install [--token TOKEN] [--version V] [--accept-eula] [--name N]
+  Downloads the zephyr engine from frothy, checks it, installs it under
+  <frothy home>/zephyr/<version> (zephyr/current is the one `frothy run
+  --engine zephyr` uses) and activates this Mac. Needs a paid tier with a
+  free Mac seat and an API token of scope "zephyr" (account page, API
+  tokens): --token, or FROTHY_TOKEN. zephyr then renews its license by
+  itself; deactivate a Mac on the account page.
+  --version V       a specific release            [the newest]
+  --accept-eula     accept the zephyr license agreement without the prompt
+  --name N          this Mac's name on the account page   [its computer name]
+  --force           reinstall a version that is already there
+frothy zephyr status       the installed version and its license
+frothy zephyr uninstall    remove the installed versions (the Mac stays
+                           activated until you deactivate it on the account page)
+
 environment: FROTHY_HOME [~/Library/Application Support/frothy],
 FROTHY_CACHE [~/Library/Caches/frothy: boundary-data downloads, kept 7
-days], FROTHY_ROOT (another runtime root), DO_NOT_TRACK=1 (no telemetry).
+days], FROTHY_ROOT (another runtime root), FROTHY_API [https://api.frothy.surf],
+FROTHY_TOKEN (zephyr install), DO_NOT_TRACK=1 (no telemetry).
 EOF
 }
 
@@ -274,6 +293,114 @@ cmd_geog() {
   [ "$low" = 0 ] || echo "low-res set: frothy run picks --geog-res lowres for it"
 }
 
+# ---- zephyr -------------------------------------------------------------------
+# The zephyr engine is licensed separately (paid tiers) and never part of
+# this runner. `frothy zephyr install` downloads a release from frothy with a
+# zephyr-scoped API token, checks its sha256 and signature, installs it to
+# $FROTHY_HOME/zephyr/<version>, points zephyr/current at it (resolve_zephyr
+# finds it there) and runs zephyr's own activation, which binds this Mac.
+FROTHY_API="${FROTHY_API:-https://api.frothy.surf}"
+
+zephyr_home() { echo "$FROTHY_HOME/zephyr"; }
+
+cmd_zephyr() {
+  local sub="${1:-}"
+  [ $# -eq 0 ] || shift
+  case "$sub" in
+    install) zephyr_install "$@" ;;
+    status) zephyr_status ;;
+    uninstall) zephyr_uninstall ;;
+    *) die "usage: frothy zephyr install|status|uninstall (frothy --help)" ;;
+  esac
+}
+
+# a header's value from a curl -D dump (case-insensitive name)
+header_value() { tr -d '\r' < "$1" | awk -v h="$2" 'BEGIN { h = tolower(h) } { i = index($0, ":"); if (i && tolower(substr($0, 1, i - 1)) == h) { v = substr($0, i + 1); sub(/^ +/, "", v); print v } }' | tail -1; }
+
+zephyr_install() {
+  local token="${FROTHY_TOKEN:-}" version="" name="" accept="" force=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --token) token="${2:?--token needs a token}"; shift 2 ;;
+      --version) version="${2:?--version needs a version}"; shift 2 ;;
+      --name) name="${2:?--name needs a name}"; shift 2 ;;
+      --accept-eula) accept="--accept-eula"; shift ;;
+      --force) force=1; shift ;;
+      *) die "frothy zephyr install: unknown option: $1 (frothy --help)" ;;
+    esac
+  done
+  [ -n "$token" ] || die "frothy zephyr install needs an API token of scope \"zephyr\": create one on your frothy account page (API tokens), then pass --token TOKEN or set FROTHY_TOKEN"
+  [ -z "$version" ] || [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--version: like 0.7.0 (got $version)"
+
+  # global, not local: the EXIT trap runs after this function has returned
+  ZEPHYR_TMP="$(mktemp -d "${TMPDIR:-/tmp}/frothy-zephyr.XXXXXX")"
+  trap 'rm -rf "${ZEPHYR_TMP:?}"' EXIT
+  local tmp="$ZEPHYR_TMP"
+  # the token goes to curl through a 0600 file, not its command line
+  ( umask 077; printf 'Authorization: Bearer %s\n' "$token" > "$tmp/auth" )
+  echo "frothy: downloading zephyr${version:+ $version} from $FROTHY_API"
+  local code
+  code="$(curl -sS -L --fail-early -H @"$tmp/auth" -D "$tmp/headers" -o "$tmp/zephyr.tar.gz" -w '%{http_code}' \
+          "$FROTHY_API/v1/zephyr/download${version:+?version=$version}")" || die "the download failed (network?)"
+  if [ "$code" != 200 ]; then
+    local why
+    why="$(sed -n 's/.*"error":"\([^"]*\)".*/\1/p' "$tmp/zephyr.tar.gz" | head -1)"
+    die "the download was refused ($code): ${why:-$(head -c 200 "$tmp/zephyr.tar.gz")}"
+  fi
+  local got_version want_sha got_sha
+  got_version="$(header_value "$tmp/headers" x-zephyr-version)"
+  want_sha="$(header_value "$tmp/headers" x-sha256)"
+  [[ "$got_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "the server did not say which version it sent"
+  [ -n "$want_sha" ] || die "the server sent no checksum for zephyr $got_version; not installing it"
+  got_sha="$(shasum -a 256 "$tmp/zephyr.tar.gz" | cut -d' ' -f1)"
+  [ "$got_sha" = "$want_sha" ] || die "zephyr $got_version: checksum mismatch (got $got_sha, expected $want_sha); not installing it"
+
+  local zh dir
+  zh="$(zephyr_home)"
+  dir="$zh/$got_version"
+  if [ -x "$dir/bin/zephyr" ] && [ "$force" = 0 ]; then
+    echo "frothy: zephyr $got_version is already installed ($dir)"
+  else
+    mkdir -p "$tmp/x"
+    tar -xzf "$tmp/zephyr.tar.gz" -C "$tmp/x" || die "zephyr $got_version: the download is not a readable tarball"
+    [ -x "$tmp/x/bin/zephyr" ] && [ -e "$tmp/x/bin/wrf.exe" ] || die "zephyr $got_version: the tarball has no bin/zephyr and bin/wrf.exe"
+    codesign --verify --strict "$tmp/x/bin/zephyr" 2>/dev/null || die "zephyr $got_version: bin/zephyr fails codesign --verify"
+    "$tmp/x/bin/zephyr" selftest --backend cpu >/dev/null 2>&1 || die "zephyr $got_version: its CPU selftest fails on this Mac"
+    mkdir -p "$zh"
+    if [ -e "$dir" ]; then chmod -R u+w "$dir"; rm -rf "$dir"; fi
+    mv "$tmp/x" "$dir"
+    echo "frothy: installed zephyr $got_version in $dir"
+  fi
+  ln -sfn "$got_version" "$zh/current"
+
+  # zephyr's own activation: this Mac's device key and its first license
+  # (it prompts for the license agreement unless --accept-eula)
+  FROTHY_TOKEN="$token" "$dir/bin/zephyr" activate --server "$FROTHY_API" ${name:+--name "$name"} $accept \
+    || die "zephyr $got_version is installed but this Mac is not activated (above); rerun frothy zephyr install"
+  echo "frothy: ready: frothy run --engine zephyr ..."
+}
+
+zephyr_status() {
+  local z
+  z="$(resolve_zephyr "" 2>/dev/null)" || { echo "zephyr: not installed (frothy zephyr install)"; return 1; }
+  echo "zephyr install: $z"
+  [ ! -f "$z/VERSION" ] || sed 's/^/  /' "$z/VERSION"
+  "$z/bin/zephyr" license status
+}
+
+zephyr_uninstall() {
+  local zh d n=0
+  zh="$(zephyr_home)"
+  for d in "$zh"/*/; do
+    d="${d%/}"
+    [ -x "$d/bin/zephyr" ] && [ ! -L "$d" ] || continue
+    chmod -R u+w "$d"; rm -rf "$d"; n=$((n + 1))
+  done
+  rm -f "$zh/current"
+  echo "frothy: removed $n zephyr install(s) from $zh"
+  echo "frothy: this Mac keeps its seat until you deactivate it on your frothy account page"
+}
+
 # ---- version ----------------------------------------------------------------
 cmd_version() {
   [ -f "$root/VERSION" ] || die "no runtime at $root"
@@ -291,6 +418,7 @@ root="$(find_root)" || die "cannot locate the runtime (set FROTHY_ROOT)"
 case "$cmd" in
   run) cmd_run "$@" ;;
   geog) cmd_geog "$@" ;;
+  zephyr) cmd_zephyr "$@" ;;
   version|--version) cmd_version ;;
   -h|--help|help) usage ;;
   *) echo "frothy: unknown command: $cmd" >&2; usage >&2; exit 2 ;;
