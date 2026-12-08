@@ -16,6 +16,12 @@ examples/smoke/tiny-lcc/namelist.input
 examples/smoke/tiny-lcc/region.json
 examples/smoke/tiny-lcc/product.json
 examples/smoke/tiny-lcc/stations.json
+examples/smoke/tiny-lcc-zephyr/README.md
+examples/smoke/tiny-lcc-zephyr/namelist.wps
+examples/smoke/tiny-lcc-zephyr/namelist.input
+examples/smoke/tiny-lcc-zephyr/region.json
+examples/smoke/tiny-lcc-zephyr/product.json
+examples/smoke/tiny-lcc-zephyr/stations.json
 examples/bundle/README.md
 examples/bundle/namelist.wps
 examples/bundle/namelist.input

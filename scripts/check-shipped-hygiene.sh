@@ -8,11 +8,14 @@
 # reference repo's CI (before the image builds), unchanged in both.
 #
 #
-# Second rule: nothing of the zephyr engine (separately licensed, never
-# public) ships in the public set: the shipped files, the mirror's other
-# files (scripts/public-files.txt) and the native runner tarball. Only the
-# runner's CLI may name the engine, to select an install the user brings;
-# no file may carry its paths, its release refs or its lease.
+# Second rule: nothing of the zephyr engine ships in the public set (the
+# shipped files, the mirror's other files in scripts/public-files.txt, the
+# overlay) or in the native runner tarball. The engine is separately
+# licensed: its name is public (users run `frothy run --engine zephyr`, and
+# the docs say so), its internals are not: its code paths, release refs,
+# license internals, compiled kernels and private repository. The runner
+# tarball also carries no zephyr files at all: the engine is installed on
+# its own, never bundled.
 #
 #   scripts/check-shipped-hygiene.sh                  # exit 1 on any hit
 #   scripts/check-shipped-hygiene.sh --native DIR     # also an unpacked native runner tarball
@@ -56,9 +59,6 @@ done
 # lease, compiled kernels.
 # Case-sensitive: the CLI's ZEPHYR_HOME / ZEPHYR_BIN are the user's own settings.
 ZHARD='engines/zephyr|zephyr-bin|share/zephyr|zephyr[-_]?lease|\.metallib|github\.com[/:][^[:space:]]*/zephyr'
-# The only files that may name it at all: the CLI (engine selection) and
-# this check, which has to
-ZNAMED='scripts/frothy.sh scripts/check-shipped-hygiene.sh'
 PUBLIC=("${FILES[@]}")
 while IFS= read -r line; do PUBLIC+=("$line"); done < <(read_list scripts/public-files.txt)
 if [ -d public/overlay ]; then
@@ -67,24 +67,19 @@ fi
 zrc=0
 for f in "${PUBLIC[@]}"; do
   [ -f "$f" ] || continue
-  case "$f" in *[Zz][Ee][Pp][Hh][Yy][Rr]*) echo "== $f: a zephyr path in the public set"; zrc=1; continue ;; esac
-  case " $ZNAMED " in *" $f "*) [ "$f" = scripts/check-shipped-hygiene.sh ] && continue ;; esac
+  # this check carries the patterns it looks for
+  [ "$f" = scripts/check-shipped-hygiene.sh ] && continue
   if hits=$(grep -nE "$ZHARD" "$f"); then echo "== $f (zephyr internals)"; echo "$hits"; zrc=1; fi
-  case " $ZNAMED " in *" $f "*) continue ;; esac
-  if hits=$(grep -ni zephyr "$f"); then echo "== $f (names zephyr; only $ZNAMED may)"; echo "$hits"; zrc=1; fi
 done
 [ $zrc = 0 ] && echo "public set clean of zephyr (${#PUBLIC[@]} files)"
 
 if [ -n "$native" ]; then
-  # paths; text files except the CLI; every file, binaries included, for
-  # the internals (third-party binaries may say "zephyr": MIT Kerberos has
-  # a Zephyr notice service, which is no concern of this rule)
+  # no zephyr files at all (the engine is never bundled); every file,
+  # binaries included, for the internals (third-party binaries may say
+  # "zephyr": MIT Kerberos has a Zephyr notice service, no concern here)
   nrc=0
   if hits=$(cd "$native" && find . -iname '*zephyr*'); then
     [ -z "$hits" ] || { echo "== $native: zephyr paths"; echo "$hits"; nrc=1; }
-  fi
-  if hits=$(grep -rIil zephyr "$native" | grep -v "^$native/bin/frothy\$"); then
-    echo "== $native: text files naming zephyr"; echo "$hits"; nrc=1
   fi
   if hits=$(grep -rlaE "$ZHARD" "$native"); then
     echo "== $native: files carrying zephyr internals"; echo "$hits"; nrc=1

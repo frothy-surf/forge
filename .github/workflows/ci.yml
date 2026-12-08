@@ -12,6 +12,12 @@ name: CI
 on:
   push:
     branches: [main]
+    # the native runner's Homebrew formula and flake, and the README, change
+    # nothing in the image: a push of only those builds nothing
+    paths-ignore:
+      - "Formula/**"
+      - "flake.nix"
+      - "README.md"
   workflow_dispatch:
 
 concurrency:
@@ -114,19 +120,14 @@ jobs:
         host:
           - { name: linux-amd64, runner: ubuntu-latest, arch: amd64 }
           - { name: linux-arm64, runner: ubuntu-24.04-arm, arch: arm64 }
-          - { name: macos-intel-vm, runner: macos-15-intel, arch: amd64, experimental: true }
     name: smoke (${{ matrix.host.name }}, ${{ matrix.input }})
     runs-on: ${{ matrix.host.runner }}
-    continue-on-error: ${{ matrix.host.experimental || false }}
     timeout-minutes: 45
     permissions:
       contents: read
       packages: read
     steps:
       - uses: actions/checkout@v4
-      - name: Docker in a VM (macOS)
-        if: ${{ runner.os == 'macOS' }}
-        uses: douglascamata/setup-docker-macos-action@v1
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -147,6 +148,37 @@ jobs:
             ~/.cache/forge-smoke/out/**/work/rsl.error.0000
             ~/.cache/forge-smoke/out/**/work/*.log
           retention-days: 7
+
+  # The amd64 image under Docker inside a macOS VM on an Intel runner:
+  # informative, never a gate. It is the slowest and flakiest host (a hung
+  # VM ran into the timeout, which GitHub counts as cancelled, and
+  # cancelled is not excused by continue-on-error), so publish does not
+  # wait on it. On Apple Silicon Macs the native runner (README) is the
+  # way to run, not this image.
+  smoke-macos-docker:
+    needs: build
+    name: smoke (macos-intel-vm, tiny-lcc, informative)
+    runs-on: macos-15-intel
+    continue-on-error: true
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Docker in a VM
+        uses: douglascamata/setup-docker-macos-action@v1
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/forge-smoke/WPS_GEOG_LOW_RES
+          key: wps-geog-low-res-v1
+      - name: Run a forecast
+        run: scripts/smoke-forge-image.sh ${{ env.FORGE }}:${{ github.sha }}-amd64 examples/smoke/tiny-lcc
 
   publish:
     runs-on: ubuntu-latest

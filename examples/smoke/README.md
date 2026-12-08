@@ -14,6 +14,7 @@ machine.
 | input | what it covers |
 |---|---|
 | `tiny-lcc` | one 31×31 Lambert domain at 30 km, stock CONUS physics, GFS forcing, 3 h |
+| `tiny-lcc-zephyr` | the same domain with physics the zephyr engine supports (its README); the native runner's `--engine zephyr` smoke. Not in the image smoke matrix |
 
 A new input is a directory here with the four bundle files, plus its name in
 the smoke job's `input` matrix.
