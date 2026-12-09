@@ -1,4 +1,4 @@
-# frothy native runner 0.1.2 — generated from each release
+# frothy native runner 0.1.3 — generated from each release
 # (scripts/public-install-files.sh in the frothy monorepo); do not edit here.
 #
 #   nix run github:frothy-surf/forge -- run --bundle . --out ./out --hours 24
@@ -11,10 +11,10 @@
 
   outputs = { self }:
     let
-      version = "0.1.2";
+      version = "0.1.3";
       runtime = builtins.fetchTarball {
-        url = "https://github.com/frothy-surf/forge/releases/download/native-v0.1.2/frothy-native-0.1.2-aarch64-darwin.tar.xz";
-        sha256 = "sha256-Sdq8Xr7iP4KUq1wJqHVpzl2Sfm0MAbKH5UUEC2nC5/Q=";
+        url = "https://github.com/frothy-surf/forge/releases/download/native-v0.1.3/frothy-native-0.1.3-aarch64-darwin.tar.xz";
+        sha256 = "sha256-49wl3fxbJPKvHzbIv6KYY0N2Cihg/Kwp/45k481BzFY=";
       };
       frothy = derivation {
         name = "frothy-native-${version}";

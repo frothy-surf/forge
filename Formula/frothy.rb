@@ -1,4 +1,4 @@
-# frothy native runner 0.1.2 — generated from each release
+# frothy native runner 0.1.3 — generated from each release
 # (scripts/public-install-files.sh in the frothy monorepo); do not edit here.
 #
 #   brew tap frothy-surf/forge https://github.com/frothy-surf/forge
@@ -6,9 +6,9 @@
 class Frothy < Formula
   desc "Run forge WRF bundles natively on Apple Silicon (WPS, WRF and frothy)"
   homepage "https://forge.frothy.surf"
-  url "https://github.com/frothy-surf/forge/releases/download/native-v0.1.2/frothy-native-0.1.2-aarch64-darwin.tar.xz"
-  sha256 "b4cd631fac8f0d76810519ff9d280f52c75bef5c601e2954bfdc2e4ec588dc6a"
-  version "0.1.2"
+  url "https://github.com/frothy-surf/forge/releases/download/native-v0.1.3/frothy-native-0.1.3-aarch64-darwin.tar.xz"
+  sha256 "4226b6cb2981caf2ec47eba38b6a17a7c162d4eae159d9da58b5ef622d335866"
+  version "0.1.3"
   license :cannot_represent # frothy Run-Only License 1.0; WRF/WPS public domain
 
   depends_on arch: :arm64
